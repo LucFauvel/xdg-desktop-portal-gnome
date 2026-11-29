@@ -461,7 +461,7 @@ handle_create_session (XdpImplExperimentalCredential *object,
                        const char                    *arg_parent_window,
                        const char                    *arg_origin,
                        guint                          arg_type,
-                       GVariant                      *arg_sources,
+                       const char * const            *arg_transports,
                        const char                    *arg_app_id,
                        guint                          arg_app_pid,
                        GVariant                      *arg_options)
@@ -533,7 +533,7 @@ handle_create_session (XdpImplExperimentalCredential *object,
 
   app_name = lookup_app_name (arg_app_id);
 
-  self->dialog = g_object_ref_sink (credential_dialog_new (arg_type, app_name, rp_id, arg_sources));
+  self->dialog = g_object_ref_sink (credential_dialog_new (arg_type, app_name, rp_id, arg_transports));
   g_signal_connect (self->dialog, "discovery-requested",
                     G_CALLBACK (on_dialog_discovery_requested), self);
   g_signal_connect (self->dialog, "pin-entered",
@@ -598,11 +598,33 @@ DEFINE_SIMPLE_NOTIFY (notify_hybrid_connecting, credential_dialog_show_hybrid_co
 DEFINE_SIMPLE_NOTIFY (notify_hybrid_connected, credential_dialog_show_hybrid_connected)
 DEFINE_SIMPLE_NOTIFY (notify_nfc_connected, credential_dialog_show_nfc_connected)
 DEFINE_SIMPLE_NOTIFY (notify_usb_connected, credential_dialog_show_usb_connected)
-DEFINE_SIMPLE_NOTIFY (notify_hybrid_restarting, credential_dialog_show_hybrid_restarting)
-DEFINE_SIMPLE_NOTIFY (notify_usb_restarting, credential_dialog_show_usb_restarting)
-DEFINE_SIMPLE_NOTIFY (notify_nfc_restarting, credential_dialog_show_nfc_restarting)
 
 #undef DEFINE_SIMPLE_NOTIFY
+
+/* The Notify*Restarting methods also carry the reason for the restart. */
+#define DEFINE_RESTARTING_NOTIFY(method, dialog_fn)                             \
+  static gboolean                                                               \
+  handle_##method (XdpImplExperimentalCredential *object,                       \
+                   GDBusMethodInvocation         *invocation,                   \
+                   const char                    *arg_session_handle,           \
+                   const char                    *arg_reason,                   \
+                   GVariant                      *arg_options)                  \
+  {                                                                             \
+    CredentialSession *self =                                                   \
+      lookup_credential_session (invocation, arg_session_handle);               \
+    if (self == NULL)                                                           \
+      return G_DBUS_METHOD_INVOCATION_HANDLED;                                  \
+    g_debug (#method " (%s)", arg_reason);                                      \
+    dialog_fn (self->dialog, arg_reason);                                       \
+    xdp_impl_experimental_credential_complete_##method (object, invocation);    \
+    return G_DBUS_METHOD_INVOCATION_HANDLED;                                    \
+  }
+
+DEFINE_RESTARTING_NOTIFY (notify_hybrid_restarting, credential_dialog_show_hybrid_restarting)
+DEFINE_RESTARTING_NOTIFY (notify_usb_restarting, credential_dialog_show_usb_restarting)
+DEFINE_RESTARTING_NOTIFY (notify_nfc_restarting, credential_dialog_show_nfc_restarting)
+
+#undef DEFINE_RESTARTING_NOTIFY
 
 static gboolean
 handle_notify_needs_pin (XdpImplExperimentalCredential *object,

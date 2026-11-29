@@ -32,10 +32,7 @@ typedef enum
   CREDENTIAL_ERROR_TIMED_OUT = 0x80000002,
   CREDENTIAL_ERROR_CANCELLED = 0x80000003,
   CREDENTIAL_ERROR_AUTHENTICATOR = 0x80000004,
-  CREDENTIAL_ERROR_NO_CREDENTIALS = 0x80000005,
   CREDENTIAL_ERROR_CREDENTIAL_EXCLUDED = 0x80000006,
-  CREDENTIAL_ERROR_PIN_ATTEMPTS_EXHAUSTED = 0x80000007,
-  CREDENTIAL_ERROR_PIN_NOT_SET = 0x80000008,
 } CredentialError;
 
 /* Passed for attempts_left when the authenticator does not report it. */
@@ -50,7 +47,7 @@ G_DECLARE_FINAL_TYPE (CredentialDialog, credential_dialog, CREDENTIAL, DIALOG, A
 CredentialDialog *credential_dialog_new (CredentialOperation  operation,
                                          const char          *app_name,
                                          const char          *rp_id,
-                                         GVariant            *devices);
+                                         const char * const  *transports);
 
 void credential_dialog_show_needs_pin (CredentialDialog *self,
                                        guint32           attempts_left);
@@ -79,12 +76,16 @@ void credential_dialog_show_usb_connected (CredentialDialog *self);
 
 void credential_dialog_show_nfc_connected (CredentialDialog *self);
 
-/* A transport failed in a non-terminal way and is retrying. */
-void credential_dialog_show_hybrid_restarting (CredentialDialog *self);
+/* A transport was interrupted and is retrying, or gave up for the rest of the
+ * request. @reason is a TransportRestartReason string from credentialsd. */
+void credential_dialog_show_hybrid_restarting (CredentialDialog *self,
+                                               const char       *reason);
 
-void credential_dialog_show_usb_restarting (CredentialDialog *self);
+void credential_dialog_show_usb_restarting (CredentialDialog *self,
+                                            const char       *reason);
 
-void credential_dialog_show_nfc_restarting (CredentialDialog *self);
+void credential_dialog_show_nfc_restarting (CredentialDialog *self,
+                                            const char       *reason);
 
 void credential_dialog_show_completed (CredentialDialog *self);
 

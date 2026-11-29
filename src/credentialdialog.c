@@ -49,8 +49,10 @@ struct _CredentialDialog
   GtkLabel *error_description;
 
   char *rp_id;
+  /* Transports still offered. They are cleared when one gives up. */
   gboolean has_hybrid;
-  gboolean has_security_key;
+  gboolean has_usb;
+  gboolean has_nfc;
   /* Tag of the first page: the transport chooser unless there is only one. */
   const char *root_tag;
 
@@ -103,6 +105,10 @@ navigate (CredentialDialog *self,
   g_autoptr(GPtrArray) tags = g_ptr_array_new ();
   const char *tag;
   va_list args;
+
+  /* Toasts are about the page being left. Without this, a newer toast would
+   * also wait in the queue until the old one times out. */
+  adw_toast_overlay_dismiss_all (self->toast_overlay);
 
   g_ptr_array_add (tags, (gpointer) self->root_tag);
 
@@ -190,6 +196,23 @@ clear_qr_code (CredentialDialog *self)
 {
   gtk_picture_set_paintable (self->qr_picture, NULL);
   gtk_stack_set_visible_child_name (self->qr_stack, "waiting");
+}
+
+/* @description has a single %s for the website. */
+static void
+show_error_page (CredentialDialog *self,
+                 const char       *title,
+                 const char       *description)
+{
+  /* Whatever was being retried no longer matters. */
+  adw_toast_overlay_dismiss_all (self->toast_overlay);
+
+  adw_navigation_page_set_title (self->error_page, title);
+  gtk_label_set_label (self->error_title, title);
+  set_markup_with_rp_id (self->error_description, description, self->rp_id);
+
+  adw_navigation_view_replace_with_tags (self->navigation_view,
+                                         (const char *[]) { "error" }, 1);
 }
 
 /* @format is a translated ngettext() string with a single %u. */
@@ -479,38 +502,61 @@ credential_dialog_init (CredentialDialog *self)
 }
 
 static void
-parse_sources (CredentialDialog *self,
-               GVariant         *sources)
+parse_transports (CredentialDialog   *self,
+                  const char * const *transports)
 {
-  GVariantIter iter;
-  const char *transport;
-
-  if (sources == NULL)
+  if (transports == NULL)
     return;
 
-  g_variant_iter_init (&iter, sources);
-  while (g_variant_iter_next (&iter, "(&s&s)", NULL, &transport))
+  for (; *transports != NULL; transports++)
     {
+      const char *transport = *transports;
+
       if (g_str_equal (transport, "HybridQr") || g_str_equal (transport, "HybridLinked"))
         self->has_hybrid = TRUE;
-      else if (g_str_equal (transport, "Usb") || g_str_equal (transport, "Nfc"))
-        self->has_security_key = TRUE;
+      else if (g_str_equal (transport, "Usb"))
+        self->has_usb = TRUE;
+      else if (g_str_equal (transport, "Nfc"))
+        self->has_nfc = TRUE;
       else
         g_debug ("Ignoring unsupported credential transport %s", transport);
     }
+}
+
+static gboolean
+has_security_key (CredentialDialog *self)
+{
+  return self->has_usb || self->has_nfc;
+}
+
+/* Shows the rows of the transports still offered, and picks the first page:
+ * the transport chooser, unless there is only one transport. */
+static void
+update_transports (CredentialDialog *self)
+{
+  gtk_widget_set_visible (self->other_device_row, self->has_hybrid);
+  gtk_widget_set_visible (self->security_key_row, has_security_key (self));
+
+  /* With a single transport there is nothing to choose. */
+  if (self->has_hybrid && !has_security_key (self))
+    self->root_tag = "qr";
+  else if (has_security_key (self) && !self->has_hybrid)
+    self->root_tag = "connect-key";
+  else
+    self->root_tag = "choose";
 }
 
 CredentialDialog *
 credential_dialog_new (CredentialOperation  operation,
                        const char          *app_name,
                        const char          *rp_id,
-                       GVariant            *sources)
+                       const char * const  *transports)
 {
   CredentialDialog *self = g_object_new (CREDENTIAL_TYPE_DIALOG, NULL);
   gboolean create = operation == CREDENTIAL_OPERATION_CREATE;
 
   self->rp_id = g_strdup (rp_id);
-  parse_sources (self, sources);
+  parse_transports (self, transports);
 
   /* The pages talk about the website, which is what the user recognises;
    * the requesting app is only named in the window title. */
@@ -580,17 +626,7 @@ credential_dialog_new (CredentialOperation  operation,
                          _("Choose how to sign in to %s."),
                          rp_id);
 
-  gtk_widget_set_visible (self->other_device_row, self->has_hybrid);
-  gtk_widget_set_visible (self->security_key_row, self->has_security_key);
-
-  /* With a single transport there is nothing to choose. */
-  if (self->has_hybrid && !self->has_security_key)
-    self->root_tag = "qr";
-  else if (self->has_security_key && !self->has_hybrid)
-    self->root_tag = "connect-key";
-  else
-    self->root_tag = "choose";
-
+  update_transports (self);
   navigate (self, NULL);
 
   return self;
@@ -857,56 +893,145 @@ credential_dialog_show_nfc_connected (CredentialDialog *self)
   credential_dialog_show_usb_connected (self);
 }
 
+/* @reason is a TransportRestartReason from credentialsd. Unknown values mean
+ * "Interrupted". */
+static gboolean
+reason_is (const char *reason,
+           const char *value)
+{
+  return g_strcmp0 (reason, value) == 0;
+}
+
+/* None of the transports is left, so the request can't go on. The dialog
+ * stays unfinished, so closing it cancels the request. */
+static void
+show_no_transports (CredentialDialog *self)
+{
+  show_error_page (self,
+                   _("Can’t Continue"),
+                   /* Translators: %s is a website, e.g. "example.org" */
+                   _("None of the ways to continue with %s are working right now. Try again later."));
+}
+
+/* A transport gave up for the rest of the request. */
+static void
+remove_transport (CredentialDialog   *self,
+                  const char * const *tags)
+{
+  const char *old_root_tag = self->root_tag;
+  const char *tag = get_visible_tag (self);
+  gboolean was_visible = g_strv_contains (tags, tag);
+
+  update_transports (self);
+
+  if (!self->has_hybrid && !has_security_key (self))
+    {
+      show_no_transports (self);
+      return;
+    }
+
+  /* Leave the pages of a transport that is gone. */
+  if (was_visible)
+    {
+      navigate (self, NULL);
+      show_toast (self, _("This option isn’t working right now. Choose another one."));
+    }
+  /* The chooser is no longer needed: rebuild the stack on the new first page,
+   * keeping the page of the remaining transport. */
+  else if (!g_str_equal (old_root_tag, self->root_tag))
+    {
+      if (g_str_equal (tag, "choose"))
+        navigate (self, NULL);
+      else if (g_strv_contains (security_key_tags, tag))
+        navigate_security_key (self, tag);
+      else
+        navigate (self, tag, NULL);
+    }
+}
+
 void
-credential_dialog_show_hybrid_restarting (CredentialDialog *self)
+credential_dialog_show_hybrid_restarting (CredentialDialog *self,
+                                          const char       *reason)
 {
   g_return_if_fail (CREDENTIAL_IS_DIALOG (self));
 
   if (self->finished)
     return;
 
-  /* A new QR code follows. */
+  /* Unless hybrid gave up, a new QR code follows. */
   clear_qr_code (self);
+
+  if (reason_is (reason, "TransportUnavailable"))
+    {
+      self->has_hybrid = FALSE;
+      remove_transport (self, hybrid_tags);
+      return;
+    }
 
   if (g_strv_contains (hybrid_tags, get_visible_tag (self)))
     {
       navigate (self, "qr", NULL);
-      show_toast (self, _("Could not connect to the other device. Try again."));
+      if (reason_is (reason, "NoCredentials"))
+        show_toast (self, _("The other device has no passkeys for this website. Try a different one."));
+      else
+        show_toast (self, _("Could not connect to the other device. Try again."));
     }
 }
 
 static void
-show_security_key_restarting (CredentialDialog *self)
+show_security_key_restarting (CredentialDialog *self,
+                              const char       *reason)
 {
   self->pin_submitted = FALSE;
+
+  if (reason_is (reason, "TransportUnavailable"))
+    {
+      /* The security key option stays while the other one still works. */
+      if (!has_security_key (self))
+        remove_transport (self, security_key_tags);
+      return;
+    }
 
   if (g_strv_contains (security_key_tags, get_visible_tag (self)))
     {
       navigate (self, "connect-key", NULL);
-      show_toast (self, _("Could not use the security key. Try again."));
+      if (reason_is (reason, "NoCredentials"))
+        show_toast (self, _("This security key has no passkeys for this website. Try a different one."));
+      else if (reason_is (reason, "PinAttemptsExhausted"))
+        show_toast (self, _("Too many incorrect PINs. Remove and reconnect the security key, or use a different one."));
+      else
+        show_toast (self, _("Could not use the security key. Try again."));
     }
 }
 
 void
-credential_dialog_show_usb_restarting (CredentialDialog *self)
+credential_dialog_show_usb_restarting (CredentialDialog *self,
+                                       const char       *reason)
 {
   g_return_if_fail (CREDENTIAL_IS_DIALOG (self));
 
   if (self->finished)
     return;
 
-  show_security_key_restarting (self);
+  if (reason_is (reason, "TransportUnavailable"))
+    self->has_usb = FALSE;
+
+  show_security_key_restarting (self, reason);
 }
 
 void
-credential_dialog_show_nfc_restarting (CredentialDialog *self)
+credential_dialog_show_nfc_restarting (CredentialDialog *self,
+                                       const char       *reason)
 {
   g_return_if_fail (CREDENTIAL_IS_DIALOG (self));
 
   if (self->finished)
     return;
 
-  show_security_key_restarting (self);
+  if (reason_is (reason, "TransportUnavailable"))
+    self->has_nfc = FALSE;
+
+  show_security_key_restarting (self, reason);
 }
 
 void
@@ -948,25 +1073,10 @@ credential_dialog_show_error (CredentialDialog *self,
       /* Translators: %s is a website, e.g. "example.org" */
       description = _("The security key could not complete the request from %s.");
       break;
-    case CREDENTIAL_ERROR_NO_CREDENTIALS:
-      title = _("No Passkeys Found");
-      /* Translators: %s is a website, e.g. "example.org" */
-      description = _("There are no passkeys for %s on this security key.");
-      break;
     case CREDENTIAL_ERROR_CREDENTIAL_EXCLUDED:
       title = _("Passkey Already Exists");
       /* Translators: %s is a website, e.g. "example.org" */
       description = _("This security key already has a passkey for %s.");
-      break;
-    case CREDENTIAL_ERROR_PIN_ATTEMPTS_EXHAUSTED:
-      title = _("Security Key Locked");
-      /* Translators: %s is a website, e.g. "example.org" */
-      description = _("Too many incorrect PIN attempts. The security key can’t be used for %s until it is reset.");
-      break;
-    case CREDENTIAL_ERROR_PIN_NOT_SET:
-      title = _("PIN Required");
-      /* Translators: %s is a website, e.g. "example.org" */
-      description = _("Set a PIN on this security key to use it with %s.");
       break;
     case CREDENTIAL_ERROR_INTERNAL:
     default:
@@ -977,14 +1087,5 @@ credential_dialog_show_error (CredentialDialog *self,
     }
 
   self->finished = TRUE;
-
-  /* Whatever was being retried no longer matters. */
-  adw_toast_overlay_dismiss_all (self->toast_overlay);
-
-  adw_navigation_page_set_title (self->error_page, title);
-  gtk_label_set_label (self->error_title, title);
-  set_markup_with_rp_id (self->error_description, description, self->rp_id);
-
-  adw_navigation_view_replace_with_tags (self->navigation_view,
-                                         (const char *[]) { "error" }, 1);
+  show_error_page (self, title, description);
 }
