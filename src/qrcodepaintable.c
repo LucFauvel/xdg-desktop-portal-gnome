@@ -11,6 +11,9 @@
 /* Pixels per module at the natural size. */
 #define MODULE_SIZE 4
 
+/* Corner radius of the light square, relative to its size. */
+#define CORNER_RADIUS_RATIO (48.0 / 450.0)
+
 struct _QrCodePaintable
 {
   GObject parent;
@@ -42,9 +45,16 @@ qr_code_paintable_snapshot (GdkPaintable *paintable,
   double offset_x = floor ((width - module * total) / 2);
   double offset_y = floor ((height - module * total) / 2);
 
-  gtk_snapshot_append_color (GTK_SNAPSHOT (snapshot), &light,
-                             &GRAPHENE_RECT_INIT (offset_x, offset_y,
-                                                  module * total, module * total));
+  double side = module * total;
+  GskRoundedRect card;
+
+  /* The quiet zone is wide enough that rounding its corners leaves the
+   * modules alone. */
+  gsk_rounded_rect_init_from_rect (&card,
+                                   &GRAPHENE_RECT_INIT (offset_x, offset_y, side, side),
+                                   side * CORNER_RADIUS_RATIO);
+  gtk_snapshot_push_rounded_clip (GTK_SNAPSHOT (snapshot), &card);
+  gtk_snapshot_append_color (GTK_SNAPSHOT (snapshot), &light, &card.bounds);
 
   for (int y = 0; y < self->width; y++)
     {
@@ -59,6 +69,8 @@ qr_code_paintable_snapshot (GdkPaintable *paintable,
                                                           module, module));
         }
     }
+
+  gtk_snapshot_pop (GTK_SNAPSHOT (snapshot));
 }
 
 static GdkPaintableFlags
@@ -120,7 +132,9 @@ qr_code_paintable_new (const char *text)
 
   g_return_val_if_fail (text != NULL, NULL);
 
-  code = QRcode_encodeString (text, 0, QR_ECLEVEL_L, QR_MODE_8, TRUE);
+  /* Level M, so the code still scans with the passkey logo drawn over its
+   * centre. */
+  code = QRcode_encodeString (text, 0, QR_ECLEVEL_M, QR_MODE_8, TRUE);
   if (code == NULL)
     return NULL;
 
