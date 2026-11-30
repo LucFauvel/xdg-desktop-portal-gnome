@@ -934,7 +934,7 @@ remove_transport (CredentialDialog   *self,
   if (was_visible)
     {
       navigate (self, NULL);
-      show_toast (self, _("This option isn’t working right now. Choose another one."));
+      show_toast (self, _("This option isn’t available now"));
     }
   /* The chooser is no longer needed: rebuild the stack on the new first page,
    * keeping the page of the remaining transport. */
@@ -972,9 +972,9 @@ credential_dialog_show_hybrid_restarting (CredentialDialog *self,
     {
       navigate (self, "qr", NULL);
       if (reason_is (reason, "NoCredentials"))
-        show_toast (self, _("The other device has no passkeys for this website. Try a different one."));
+        show_toast (self, _("No passkeys on the other device"));
       else
-        show_toast (self, _("Could not connect to the other device. Try again."));
+        show_toast (self, _("Couldn’t connect. Try again."));
     }
 }
 
@@ -996,11 +996,11 @@ show_security_key_restarting (CredentialDialog *self,
     {
       navigate (self, "connect-key", NULL);
       if (reason_is (reason, "NoCredentials"))
-        show_toast (self, _("This security key has no passkeys for this website. Try a different one."));
+        show_toast (self, _("No passkeys on this security key"));
       else if (reason_is (reason, "PinAttemptsExhausted"))
-        show_toast (self, _("Too many incorrect PINs. Remove and reconnect the security key, or use a different one."));
+        show_toast (self, _("Too many tries. Reconnect the key."));
       else
-        show_toast (self, _("Could not use the security key. Try again."));
+        show_toast (self, _("Couldn’t use the key. Try again."));
     }
 }
 
